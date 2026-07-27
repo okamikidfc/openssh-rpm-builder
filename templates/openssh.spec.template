@@ -1,0 +1,218 @@
+#==============================================================================
+# OpenSSH RPM Spec - 自动生成
+#==============================================================================
+
+Summary: OpenSSH @VERSION@ - 安全 Shell 服务端与客户端
+Name: openssh
+Version: @VERSION@
+Release: 1%{?dist}
+%global debug_package %{nil}
+License: BSD
+Group: Applications/System
+URL: https://www.openssh.com/
+Source0: @OPENBSD_URL@/openssh-%{version}.tar.gz
+BuildRoot: %{_tmppath}/%{name}-%{version}-%{release}-root-%(%{__id_u} -n)
+Obsoletes: openssh-help < %{version}
+
+BuildRequires: gcc, make, zlib-devel, openssl-devel, pam-devel
+BuildRequires: perl, perl-IPC-Cmd
+%if 0%{?rhel} || 0%{?suse_version} || 0%{?kyulin}
+BuildRequires: libselinux-devel
+%endif
+
+%description
+OpenSSH（OpenBSD Secure Shell）使用 SSH 协议进行远程登录，
+提供加密通信通道，确保远程管理安全。
+
+本包由自动构建脚本生成，适用于 Kylin V10 等操作系统
+通过 rpm -ivh 快速升级 OpenSSH 版本。
+
+%package server
+Summary: OpenSSH 服务端（sshd）
+Group: System Environment/Daemons
+Requires: openssh = %{version}-%{release}
+Provides: sshd
+
+%description server
+OpenSSH 服务端守护进程（sshd），提供远程登录和文件传输服务。
+
+%package clients
+Summary: OpenSSH 客户端工具
+Group: Applications/System
+Requires: openssh = %{version}-%{release}
+Provides: ssh
+
+%description clients
+OpenSSH 客户端工具，包括 ssh, scp, sftp 等。
+
+%prep
+%setup -q -n openssh-%{version}
+
+%build
+%configure \
+    --prefix=/usr \
+    --sysconfdir=/etc/ssh \
+    --libexecdir=%{_libexecdir}/openssh \
+    --datadir=%{_datadir}/openssh \
+    --mandir=%{_mandir} \
+    --with-pam \
+    --with-selinux \
+    --with-privsep-path=/var/empty/sshd \
+    --with-privsep-user=sshd \
+    --with-md5-passwords \
+    --with-kerberos5 \
+    --with-libedit \
+    --with-ssl-engine \
+    --with-xauth=%{_bindir}/xauth
+
+make %{?_smp_mflags}
+
+%install
+[ "$RPM_BUILD_ROOT" != "/" ] && rm -rf $RPM_BUILD_ROOT
+%make_install
+
+install -d $RPM_BUILD_ROOT/var/empty/sshd
+install -d $RPM_BUILD_ROOT/var/run/sshd
+
+install -d $RPM_BUILD_ROOT/etc/pam.d
+cat > $RPM_BUILD_ROOT/etc/pam.d/sshd << 'PAMEOF'
+#%PAM-1.0
+auth       required     pam_sepermit.so
+auth       substack     password-auth
+auth       include      postlogin
+account    required     pam_sepermit.so
+account    required     pam_nologin.so
+account    include      password-auth
+password   include      password-auth
+session    required     pam_selinux.so close
+session    required     pam_loginuid.so
+session    optional     pam_selinux.so open env_params
+session    optional     pam_keyinit.so force revoke
+session    include      password-auth
+session    include      postlogin
+PAMEOF
+
+install -d $RPM_BUILD_ROOT/%{_unitdir}
+cat > $RPM_BUILD_ROOT/%{_unitdir}/sshd.service << 'SERVEOF'
+[Unit]
+Description=OpenSSH server daemon
+Documentation=man:sshd(8) man:sshd_config(5)
+After=network.target sshd-keygen.target
+Wants=sshd-keygen.target
+
+[Service]
+Type=notify
+EnvironmentFile=-/etc/sysconfig/sshd
+ExecStart=%{_sbindir}/sshd -D $OPTIONS
+ExecReload=/bin/kill -HUP $MAINPID
+KillMode=process
+Restart=on-failure
+RestartSec=42s
+
+[Install]
+WantedBy=multi-user.target
+SERVEOF
+
+cat > $RPM_BUILD_ROOT/%{_unitdir}/sshd-keygen.target << 'KEYEOF'
+[Unit]
+Description=sshd key generation target
+Documentation=man:sshd(8) man:sshd_config(5)
+KEYEOF
+
+%clean
+[ "$RPM_BUILD_ROOT" != "/" ] && rm -rf $RPM_BUILD_ROOT
+
+%files
+%defattr(-,root,root)
+%doc ChangeLog CREDITS INSTALL LICENCE OVERVIEW README* TODO
+%{_bindir}/ssh-keygen
+%{_libexecdir}/openssh/
+%{_mandir}/man1/ssh-keygen.1*
+%{_mandir}/man8/ssh-keysign.8*
+%{_mandir}/man8/sftp-server.8*
+%{_mandir}/man8/ssh-pkcs11*
+%{_mandir}/man8/ssh-sk-helper*
+%{_mandir}/man5/moduli.5*
+%{_mandir}/man5/ssh*config.5*
+%dir /etc/ssh/
+%config(noreplace) /etc/ssh/moduli
+%attr(0711,root,root) %dir /var/empty/sshd
+
+%files server
+%defattr(-,root,root)
+%{_sbindir}/sshd
+%attr(4755,root,root) %{_bindir}/ssh-agent
+%config(noreplace) /etc/ssh/sshd_config
+%config(noreplace) /etc/pam.d/sshd
+%{_unitdir}/sshd.service
+%{_unitdir}/sshd-keygen.target
+%dir /var/run/sshd
+%{_mandir}/man8/sshd.8*
+%{_mandir}/man1/ssh-agent.1*
+
+%files clients
+%defattr(-,root,root)
+%{_bindir}/ssh
+%{_bindir}/scp
+%{_bindir}/sftp
+%{_bindir}/ssh-add
+%{_bindir}/ssh-keyscan
+%config(noreplace) /etc/ssh/ssh_config
+%{_mandir}/man1/ssh.1*
+%{_mandir}/man1/scp.1*
+%{_mandir}/man1/sftp.1*
+%{_mandir}/man1/ssh-add.1*
+%{_mandir}/man1/ssh-keyscan.1*
+
+%pre server
+if [ -f /etc/ssh/sshd_config ] && [ ! -f /etc/ssh/sshd_config.rpmsave ]; then
+    cp /etc/ssh/sshd_config /etc/ssh/sshd_config.rpmsave
+fi
+getent group sshd >/dev/null 2>&1 || groupadd -r sshd
+getent passwd sshd >/dev/null 2>&1 || useradd -r -g sshd -d /var/empty/sshd -s /sbin/nologin -c "sshd privilege separation" sshd
+
+%post server
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+fi
+for _kt in rsa ecdsa ed25519; do
+    _kf="/etc/ssh/ssh_host_${_kt}_key"
+    if [ ! -f "$_kf" ]; then
+        ssh-keygen -t $_kt -f "$_kf" -N '' < /dev/null 2>/dev/null || true
+    fi
+done
+if [ -f /etc/ssh/sshd_config ]; then
+    _changed=0
+    for _opt in RSAAuthentication RhostsRSAAuthentication GSSAPIKexAlgorithms XAuthLocation; do
+        if grep -Eqs "^[[:space:]]*${_opt}[[:space:]]" /etc/ssh/sshd_config 2>/dev/null; then
+            sed -i "s/^[[:space:]]*\(${_opt}[[:space:]].*\)$/# \1  # deprecated by OpenSSH 10.x/" /etc/ssh/sshd_config
+            _changed=1
+        fi
+    done
+    if [ "$_changed" -eq 1 ]; then
+        echo "sshd_config: 已注释不兼容选项" >&2
+    fi
+    if ! /usr/sbin/sshd -t >/dev/null 2>&1; then
+        echo "WARNING: sshd_config 仍有问题，请手动检查" >&2
+        /usr/sbin/sshd -t 2>&1 || true
+    fi
+fi
+
+%preun server
+if [ $1 -eq 0 ]; then
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl stop sshd >/dev/null 2>&1 || true
+    fi
+fi
+
+%postun server
+if [ $1 -ge 1 ]; then
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl try-restart sshd >/dev/null 2>&1 || true
+    fi
+fi
+
+%changelog
+* @DATE@  Hermes Build System <build@localhost>
+- 自动构建 OpenSSH @VERSION@ RPM 包
+- 适用于 Kylin V10 / RHEL / CentOS 系统
